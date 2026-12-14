@@ -18,6 +18,8 @@ MM_DM_GREETINGS_AM and MM_DM_GREETINGS_PM optionally replace the {hi} greetings 
 Typical run: mm-dm --dry-run --message-file m.txt --to a@x.com
 
 --dry-run resolves every recipient and prints each rendered message; nothing is sent.
+--auto does the same, then sends at once if you and every recipient have DMed on 4 or more of the
+last 7 days. Otherwise it stops at the preview.
 Without it, every recipient is resolved first; if any lookup fails, nothing is sent at all.
 
 mm-dm --channel TEAM/CHANNEL --message-file FILE [--dry-run]
@@ -247,6 +249,17 @@ def greet_status(api, me_id, u):
     return "no greeting (last spoke %s, %.1fh ago)" % (when, gap)
 
 
+FREQUENT_DAYS = 4  # contact on this many of the last 7 days counts as daily contact
+
+
+def contact_days(api, me_id, u):
+    """Days in the last 7 with any message in the DM with u."""
+    ch = api.call("POST", "/channels/direct", [me_id, u["id"]])
+    since = int((time.time() - 7 * 86400) * 1000)
+    posts = api.call("GET", "/channels/%s/posts?since=%d" % (ch["id"], since)).get("posts", {}).values()
+    return len({time.strftime("%Y%m%d", time.localtime(p["create_at"] / 1000)) for p in posts if not p.get("type")})
+
+
 def pending_path(code):
     return os.path.join(PENDING_DIR, "pending-%s.json" % code)
 
@@ -331,6 +344,7 @@ def main():
     ap.add_argument("--history", metavar="USER", help="read-only: print the DM with this email or username")
     ap.add_argument("--days", type=float, default=14, help="how far back --history reads")
     ap.add_argument("--grep", help="with --history: only messages containing this text")
+    ap.add_argument("--auto", action="store_true", help="preview; also send at once if every recipient is a daily contact")
     ap.add_argument("--send-pending", nargs="?", const="", metavar="CODE", help="send exactly what the --dry-run that printed CODE showed")
     ap.add_argument("--last-spoke", action="store_true", help="with --to/--to-file: print whether each needs a greeting; sends nothing")
     args = ap.parse_args()
@@ -360,6 +374,8 @@ def main():
             sys.exit("mm-dm: text replaced, but the server ignored the attachment on edit")
         print("edited post %s" % args.edit); return
     if args.channel:
+        if args.auto:
+            ap.error("--auto works only for direct messages; use --dry-run to preview a channel post")
         return post_channel(Api(), args.channel, read_message(args.message_file), args.dry_run)
 
     template = read_message(args.message_file)
@@ -381,7 +397,7 @@ def main():
     for r, err in failed:
         print("  FAIL %-40s %s" % (r, err))
 
-    if args.dry_run:
+    if args.dry_run or args.auto:
         items = []
         for r, u in resolved:
             st = greet_status(api, me["id"], u)
@@ -390,6 +406,10 @@ def main():
             print("\n--- to %s: %s ---\n%s" % (u["username"], st, msg))
         if not failed:
             code = save_pending(items)
+            # --dry-run wins over --auto: it must never send.
+            if args.auto and not args.dry_run and resolved and all(
+                    contact_days(api, me["id"], u) >= FREQUENT_DAYS for _, u in resolved):
+                return send_pending(api, code)
             print("\n--- dry run: %d resolved, nothing sent; send exactly this with: mm-dm --send-pending %s ---" % (len(resolved), code))
         else:
             print("\n--- dry run: %d resolved, %d failed, nothing sent ---" % (len(resolved), len(failed)))

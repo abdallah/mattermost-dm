@@ -63,18 +63,21 @@ class Render(unittest.TestCase):
 
 class FakeApi:
     posts = []
+    history = {}
 
     def call(self, method, path, body=None):
         if path == "/users/me":
             return {"id": "me", "username": "me"}
         if path == "/users/email/alex@example.com":
             return {"id": "a1", **ALEX}
+        if path == "/users/email/sam@example.com":
+            return {"id": "s1", "username": "sam"}
         if path == "/users/email/nobody@example.com":
             raise RuntimeError("HTTP 404")
         if path == "/channels/direct":
-            return {"id": "dm"}
+            return {"id": "dm-" + body[1]}
         if method == "GET":
-            return {"posts": {}}
+            return {"posts": FakeApi.history.get(path.split("/")[2], {})}
         FakeApi.posts.append(body["message"])
         return {"id": "p1"}
 
@@ -82,6 +85,7 @@ class FakeApi:
 class PreviewThenSend(unittest.TestCase):
     def setUp(self):
         FakeApi.posts = []
+        FakeApi.history = {}
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         for patcher in (mock.patch.object(mm, "Api", FakeApi),
@@ -140,6 +144,53 @@ class PreviewThenSend(unittest.TestCase):
             self.assert_refused(code)
             self.preview("new", "alex@example.com")
         self.assertFalse(os.path.exists(mm.pending_path(code)))
+
+    def talked(self, channel, days, **extra):
+        now = time.time()
+        FakeApi.history[channel] = {str(n): {"create_at": (now - n * 86400) * 1000, **extra} for n in range(days)}
+
+    def auto(self, *to, flags=("--auto",)):
+        with open(self.message, "w") as f:
+            f.write("hello")
+        return self.run_cli(*flags, *[a for t in to for a in ("--to", t)], "--message-file", self.message)
+
+    def test_auto_sends_to_a_daily_contact(self):
+        self.talked("dm-a1", mm.FREQUENT_DAYS)
+        self.auto("alex@example.com")
+        self.assertEqual(FakeApi.posts, ["hello"])
+
+    def test_auto_stops_at_the_preview_for_anyone_else(self):
+        self.talked("dm-a1", mm.FREQUENT_DAYS - 1)
+        self.auto("alex@example.com")
+        self.assertEqual(FakeApi.posts, [])
+        self.assertIn("--send-pending ", self.out.getvalue())
+
+    def test_auto_needs_every_recipient_to_be_a_daily_contact(self):
+        self.talked("dm-a1", mm.FREQUENT_DAYS)
+        self.auto("alex@example.com", "sam@example.com")
+        self.assertEqual(FakeApi.posts, [])
+
+    def test_auto_sends_nothing_if_a_recipient_fails(self):
+        self.talked("dm-a1", mm.FREQUENT_DAYS)
+        self.auto("alex@example.com", "nobody@example.com")
+        self.assertEqual(FakeApi.posts, [])
+
+    def test_system_messages_are_not_contact(self):
+        self.talked("dm-a1", mm.FREQUENT_DAYS, type="system_join")
+        self.auto("alex@example.com")
+        self.assertEqual(FakeApi.posts, [])
+
+    def test_auto_refuses_a_channel(self):
+        with open(self.message, "w") as f:
+            f.write("hello")
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            self.run_cli("--auto", "--channel", "team/general", "--message-file", self.message)
+        self.assertEqual(FakeApi.posts, [])
+
+    def test_dry_run_wins_over_auto(self):
+        self.talked("dm-a1", mm.FREQUENT_DAYS)
+        self.auto("alex@example.com", flags=("--auto", "--dry-run"))
+        self.assertEqual(FakeApi.posts, [])
 
 
 if __name__ == "__main__":
