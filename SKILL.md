@@ -38,15 +38,16 @@ separate greeting check.
 
    Show the user the rendered messages from the output. Every recipient line must say `ok`; a `FAIL`
    means that email or username isn't on Mattermost: fix it or drop the person, and preview again.
-2. **Send.** When the user confirms, run:
+2. **Send.** When the user confirms, run this with the code from the last line of that preview:
    ```
-   ~/.claude/skills/mattermost-dm/mm-dm --send-pending
+   ~/.claude/skills/mattermost-dm/mm-dm --send-pending <code>
    ```
-   It sends exactly what the preview printed, once, within an hour; then report the `sent <username>
-   post <id>` lines. If the text changes, preview again: never send text the user hasn't seen.
+   It sends exactly what that preview printed, once, within an hour. Each preview has its own code, so
+   another session's draft can't go out instead; without a code, nothing is sent. Then report the
+   `sent <username> post <id>` lines. If the text changes, preview again: never send text the user hasn't seen.
 
-If the user already approved the exact text and says "send it", preview and send in one Bash call
-(`mm-dm --dry-run ... && mm-dm --send-pending`) and show the output.
+If the user already approved the exact text and there is no preview code for it, run the same command
+without `--dry-run`: it sends at once, with no draft saved. Show the text and the output.
 
 `mm-dm --last-spoke --to <person>` prints the greeting status alone, without a preview, if you need it.
 

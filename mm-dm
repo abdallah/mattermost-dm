@@ -7,7 +7,8 @@ usage: mm-dm [--dry-run] --message-file FILE --to RECIPIENT [--to RECIPIENT ...]
 RECIPIENT is an email (looked up by email) or a Mattermost username.
 The message may use {first_name}, {last_name} and {username} of each recipient, and {hi}: a greeting
 when you have not spoken today or for over 4 hours, else empty. FILE "-" reads the message from stdin.
---dry-run saves what it printed; mm-dm --send-pending sends exactly that (within an hour, once).
+--dry-run saves what it printed and prints a code; mm-dm --send-pending CODE sends exactly that
+(within an hour, once). Each preview has its own code, so parallel sessions cannot send each other's.
 
 Server and token come from the environment only (never printed). Accepted names:
   server: MM_URL MATTERMOST_URL MM_SERVER MATTERMOST_SERVER MM_SERVICESETTINGS_SITEURL MATTERMOST_HOST
@@ -37,6 +38,7 @@ import argparse
 import json
 import re
 import os
+import secrets
 import sys
 import time
 import urllib.error
@@ -200,7 +202,7 @@ def history(api, who, days, grep):
 
 
 GREET_GAP_H = 4
-PENDING = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "mm-dm", "pending.json")
+PENDING_DIR = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache")), "mm-dm")
 PENDING_MAX_AGE_S = 3600
 # Defaults; MM_DM_GREETINGS_AM and MM_DM_GREETINGS_PM replace them, as "|"-separated lists.
 GREETINGS_AM = ["good morning", "morning", "hi"]
@@ -245,15 +247,40 @@ def greet_status(api, me_id, u):
     return "no greeting (last spoke %s, %.1fh ago)" % (when, gap)
 
 
-def send_pending(api):
+def pending_path(code):
+    return os.path.join(PENDING_DIR, "pending-%s.json" % code)
+
+
+def save_pending(items):
+    """Save a preview under its own code, and drop previews too old to send."""
+    os.makedirs(PENDING_DIR, exist_ok=True)
+    for name in os.listdir(PENDING_DIR):
+        path = os.path.join(PENDING_DIR, name)
+        try:
+            if name.startswith("pending") and time.time() - os.path.getmtime(path) > PENDING_MAX_AGE_S:
+                os.remove(path)
+        except FileNotFoundError:
+            pass  # another session removed it first
+    code = secrets.token_hex(3)
+    with open(pending_path(code), "x") as f:
+        json.dump({"created": time.time(), "items": items}, f)
+    return code
+
+
+def send_pending(api, code):
+    if not re.fullmatch("[0-9a-f]{6}", code):
+        sys.exit("mm-dm: nothing sent; --send-pending needs the code its --dry-run printed. Run --dry-run again if you have none")
     try:
-        with open(PENDING) as f:
+        with open(pending_path(code)) as f:
             pending = json.load(f)
     except (OSError, ValueError):
-        sys.exit("mm-dm: nothing pending; run --dry-run first")
+        sys.exit("mm-dm: nothing pending under %s (already sent or expired); run --dry-run first" % code)
     if time.time() - pending["created"] > PENDING_MAX_AGE_S:
         sys.exit("mm-dm: the pending preview is over an hour old; run --dry-run again")
-    os.remove(PENDING)  # one send per preview, even if a post below fails
+    try:
+        os.remove(pending_path(code))  # one send per preview, even if a post below fails
+    except FileNotFoundError:
+        sys.exit("mm-dm: preview %s is already being sent" % code)
     me = api.call("GET", "/users/me"); contacts = load_contacts(); sent = 0
     print("from: %s" % me["username"])
     for it in pending["items"]:
@@ -304,15 +331,15 @@ def main():
     ap.add_argument("--history", metavar="USER", help="read-only: print the DM with this email or username")
     ap.add_argument("--days", type=float, default=14, help="how far back --history reads")
     ap.add_argument("--grep", help="with --history: only messages containing this text")
-    ap.add_argument("--send-pending", action="store_true", help="send exactly what the last --dry-run printed")
+    ap.add_argument("--send-pending", nargs="?", const="", metavar="CODE", help="send exactly what the --dry-run that printed CODE showed")
     ap.add_argument("--last-spoke", action="store_true", help="with --to/--to-file: print whether each needs a greeting; sends nothing")
     args = ap.parse_args()
     if args.history:
         return history(Api(), args.history, args.days, args.grep)
     if args.wait_reply:
         return wait_reply(Api(), args.wait_reply, args.interval, args.timeout_hours)
-    if args.send_pending:
-        return send_pending(Api())
+    if args.send_pending is not None:
+        return send_pending(Api(), args.send_pending)
     if args.last_spoke:
         api = Api(); me = api.call("GET", "/users/me"); contacts = load_contacts()
         for r in recipients(args):
@@ -362,14 +389,9 @@ def main():
             items.append({"alias": r, "user": {k: u.get(k, "") for k in USER_KEYS}, "message": msg})
             print("\n--- to %s: %s ---\n%s" % (u["username"], st, msg))
         if not failed:
-            os.makedirs(os.path.dirname(PENDING), exist_ok=True)
-            with open(PENDING, "w") as f:
-                json.dump({"created": time.time(), "items": items}, f)
-            print("\n--- dry run: %d resolved, nothing sent; send exactly this with: mm-dm --send-pending ---" % len(resolved))
+            code = save_pending(items)
+            print("\n--- dry run: %d resolved, nothing sent; send exactly this with: mm-dm --send-pending %s ---" % (len(resolved), code))
         else:
-            # An older preview must not stay sendable after a failed one.
-            if os.path.exists(PENDING):
-                os.remove(PENDING)
             print("\n--- dry run: %d resolved, %d failed, nothing sent ---" % (len(resolved), len(failed)))
         return 0
     if failed:
