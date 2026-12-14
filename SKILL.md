@@ -38,6 +38,12 @@ separate greeting check.
 
    Show the user the rendered messages from the output. Every recipient line must say `ok`; a `FAIL`
    means that email or username isn't on Mattermost: fix it or drop the person, and preview again.
+   If the user has asked you to message daily contacts without waiting, run the preview with `--auto`
+   instead of `--dry-run`. It sends at once when the user and every recipient have DMed on 4 or more of
+   the last 7 days, and prints `sent` lines: show the user the message and say it was sent. Otherwise
+   it stops at the preview: go to step 2. Keep `--dry-run` when the user wants to see the text first,
+   or when the message speaks for them on something they haven't decided (an approval, a commitment, a
+   date).
 2. **Send.** When the user confirms, run this with the code from the last line of that preview:
    ```
    ~/.claude/skills/mattermost-dm/mm-dm --send-pending <code>
@@ -106,7 +112,7 @@ reply to the user. It only reads; it never posts.
   Later sends resolve those names from the file with no lookup. If the person is in `contacts.json`,
   send to that name directly: no guessing usernames, and no dry run only to resolve them.
 - Messages go out as the token's owner (the `from:` line in the output). Never send to people the
-  user did not name, and never send text the user has not seen.
+  user did not name, and never send text the user has not seen, except with `--auto` when they asked for it.
 - If the output says `none of these are set`, the env file uses other variable names: ask the user
   for `! grep -oE '^(export )?[A-Za-z_]+' ~/.mattermost` (names only) and extend `URL_NAMES` /
   `TOKEN_NAMES` in the script.

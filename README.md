@@ -1,13 +1,15 @@
 # mattermost-dm
 
 An agent skill and a small script that let Claude Code send Mattermost direct messages as you, with
-a preview you approve first.
+a preview you approve first, unless you choose to skip it for people you message most days.
 
 This is a safe DM workflow, not a general Mattermost client. It adds these guarantees on top of the
 Mattermost API:
 
 - **Exact preview:** each `--dry-run` prints a code, and `--send-pending CODE` sends exactly that
   preview, once, within an hour. Parallel sessions can't send each other's drafts.
+- **Optional instant send:** `--auto` skips your approval for people you message most days. It's off
+  unless you ask for it.
 - **All-or-nothing batches:** if one recipient doesn't resolve, the preview can't be sent.
 - **Per-person messages:** `{hi}` adds a greeting only when one is due, and `{first_name}` fills in
   each name.
@@ -52,6 +54,16 @@ can you share the staging plan?
 MSG
 ./mm-dm --send-pending CODE   # the code the preview printed
 ```
+
+### Send to daily contacts without approving
+
+By default, you approve every message. To skip that step for people you message often, tell Claude
+"send to my daily contacts without asking", or run the script with `--auto` instead of `--dry-run`.
+
+`--auto` sends at once only if the direct conversation with every recipient had messages, from either
+of you, on 4 or more of the last 7 days. Otherwise it stops at the preview, and you send it with the
+code. You can't unsend a message before someone sees it, so leave `--auto` off if you want to check
+every message.
 
 ## Add your voice
 
