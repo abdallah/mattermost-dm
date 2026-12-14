@@ -6,8 +6,8 @@ a preview you approve first.
 This is a safe DM workflow, not a general Mattermost client. It adds these guarantees on top of the
 Mattermost API:
 
-- **Exact preview:** `--send-pending` sends exactly what the last `--dry-run` printed, once, within
-  an hour.
+- **Exact preview:** each `--dry-run` prints a code, and `--send-pending CODE` sends exactly that
+  preview, once, within an hour. Parallel sessions can't send each other's drafts.
 - **All-or-nothing batches:** if one recipient doesn't resolve, the preview can't be sent.
 - **Per-person messages:** `{hi}` adds a greeting only when one is due, and `{first_name}` fills in
   each name.
@@ -50,7 +50,7 @@ You can also run the script yourself. Run `./mm-dm --help` for every option.
 
 can you share the staging plan?
 MSG
-./mm-dm --send-pending
+./mm-dm --send-pending CODE   # the code the preview printed
 ```
 
 ## Add your voice
@@ -106,7 +106,7 @@ to each machine, and it builds up as you send messages.
 | `~/.mattermost` | Server URL and token | Your home folder |
 | `voice.md` | Your writing style | Skill folder, ignored by Git |
 | `contacts.json` | Names and emails of people you messaged | Skill folder, ignored by Git |
-| `~/.cache/mm-dm/pending.json` | The last previewed message | Your cache folder, deleted when sent |
+| `~/.cache/mm-dm/pending-CODE.json` | A previewed message | Your cache folder, deleted when sent, or by the first preview after it expires |
 
 ## When to use something else
 

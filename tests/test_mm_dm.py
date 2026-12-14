@@ -7,6 +7,7 @@ import os
 import pathlib
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -84,7 +85,7 @@ class PreviewThenSend(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         for patcher in (mock.patch.object(mm, "Api", FakeApi),
-                        mock.patch.object(mm, "PENDING", os.path.join(tmp.name, "pending.json")),
+                        mock.patch.object(mm, "PENDING_DIR", tmp.name),
                         mock.patch.object(mm, "CONTACTS_FILE", os.path.join(tmp.name, "contacts.json")),
                         mock.patch.object(mm, "render", lambda template, u, status: template),
                         mock.patch("sys.stdin", io.StringIO(""))):
@@ -93,29 +94,52 @@ class PreviewThenSend(unittest.TestCase):
         self.message = os.path.join(tmp.name, "msg")
 
     def run_cli(self, *args):
-        with mock.patch.object(sys, "argv", ["mm-dm", *args]), contextlib.redirect_stdout(io.StringIO()):
+        self.out = io.StringIO()
+        with mock.patch.object(sys, "argv", ["mm-dm", *args]), contextlib.redirect_stdout(self.out):
             return mm.main()
 
     def preview(self, text, to):
         with open(self.message, "w") as f:
             f.write(text)
-        return self.run_cli("--dry-run", "--to", to, "--message-file", self.message)
+        self.run_cli("--dry-run", "--to", to, "--message-file", self.message)
+        _, found, rest = self.out.getvalue().partition("--send-pending ")
+        return rest.split()[0] if found else None
+
+    def assert_refused(self, *args):
+        before = list(FakeApi.posts)
+        with self.assertRaises(SystemExit):
+            self.run_cli("--send-pending", *args)
+        self.assertEqual(FakeApi.posts, before)
 
     def test_sends_exactly_the_preview_once(self):
-        self.preview("hello", "alex@example.com")
+        code = self.preview("hello", "alex@example.com")
         self.assertEqual(FakeApi.posts, [])
-        self.assertEqual(self.run_cli("--send-pending"), 0)
+        self.assertEqual(self.run_cli("--send-pending", code), 0)
         self.assertEqual(FakeApi.posts, ["hello"])
-        with self.assertRaises(SystemExit), contextlib.redirect_stdout(io.StringIO()):
-            self.run_cli("--send-pending")
-        self.assertEqual(FakeApi.posts, ["hello"])
+        self.assert_refused(code)
 
-    def test_failed_preview_cancels_the_older_one(self):
-        self.preview("old text", "alex@example.com")
-        self.preview("new text", "nobody@example.com")
-        with self.assertRaises(SystemExit):
-            self.run_cli("--send-pending")
-        self.assertEqual(FakeApi.posts, [])
+    def test_a_newer_preview_does_not_replace_an_older_one(self):
+        first = self.preview("first", "alex@example.com")
+        second = self.preview("second", "alex@example.com")
+        self.run_cli("--send-pending", first)
+        self.run_cli("--send-pending", second)
+        self.assertEqual(FakeApi.posts, ["first", "second"])
+
+    def test_missing_or_wrong_code_sends_nothing(self):
+        code = self.preview("hello", "alex@example.com")
+        self.assert_refused()
+        self.assert_refused("000000" if code != "000000" else "000001")
+        self.assert_refused("../" + code)
+
+    def test_failed_preview_prints_no_code(self):
+        self.assertIsNone(self.preview("new text", "nobody@example.com"))
+
+    def test_expired_preview_is_refused_then_cleaned_up(self):
+        code = self.preview("old", "alex@example.com")
+        with mock.patch.object(mm.time, "time", return_value=time.time() + mm.PENDING_MAX_AGE_S + 60):
+            self.assert_refused(code)
+            self.preview("new", "alex@example.com")
+        self.assertFalse(os.path.exists(mm.pending_path(code)))
 
 
 if __name__ == "__main__":
